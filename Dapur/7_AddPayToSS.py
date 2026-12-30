@@ -4,6 +4,7 @@ import configparser
 import warnings
 import pandas as pd
 import gspread
+from datetime import datetime, date
 from gspread.utils import rowcol_to_a1
 
 CONFIG_FILE = "config.conf"
@@ -12,6 +13,21 @@ CREDENTIALS_FILE = "credentials.json"
 BULAN_INDO_REV = {
     1: "JAN", 2: "FEB", 3: "MAR", 4: "APR", 5: "MEI", 6: "JUN",
     7: "JUL", 8: "AGU", 9: "SEP", 10: "OKT", 11: "NOV", 12: "DES"
+}
+
+BULAN_NORM_MAP = {
+    "jan": "jan", "januari": "jan",
+    "feb": "feb", "februari": "feb",
+    "mar": "mar", "maret": "mar",
+    "apr": "apr", "april": "apr",
+    "mei": "mei", "may": "mei",
+    "jun": "jun", "juni": "jun",
+    "jul": "jul", "juli": "jul",
+    "agu": "agu", "ags": "agu", "agustus": "agu", "aug": "agu",
+    "sep": "sep", "sept": "sep", "september": "sep",
+    "okt": "okt", "oktober": "okt", "oct": "okt",
+    "nov": "nov", "november": "nov",
+    "des": "des", "desember": "des", "dec": "des"
 }
 
 PATTERN_RINCIAN = re.compile(r'(\d{1,2}\s+[A-Za-z]+\s+\d{4})\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})\s+([\d\.]+)')
@@ -29,32 +45,136 @@ def bersihkan_angka(val):
         return 0.0
     if isinstance(val, (int, float)):
         return float(val)
-    val_clean = re.sub(r'[^\d]', '', str(val))
+    teks = str(val).strip()
+    if re.match(r'^\d+\.0+$', teks):
+        return float(teks)
+    val_clean = re.sub(r'[^\d]', '', teks)
     return float(val_clean) if val_clean else 0.0
 
 def normalisasi_tgl(tgl_str):
-    if not tgl_str or str(tgl_str).lower() == "none":
+    if tgl_str is None or pd.isnull(tgl_str):
+        return ""
+    if isinstance(tgl_str, (datetime, date)):
+        month_str = BULAN_INDO_REV[tgl_str.month].lower()
+        return f"{tgl_str.day:02d} {month_str} {tgl_str.year % 100:02d}"
+
+    s = re.sub(r'\s+', ' ', str(tgl_str).replace('\xa0', ' ').strip()).lower()
+    if not s or s == "none" or s == "nan":
         return ""
 
-    s = str(tgl_str).strip().replace('\xa0', ' ')
+    match_iso = re.match(r'^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:$|\s|t)', s)
+    if match_iso:
+        year = int(match_iso.group(1))
+        month_num = int(match_iso.group(2))
+        day = int(match_iso.group(3))
+        month_str = BULAN_INDO_REV.get(month_num, "").lower()
+        if month_str:
+            return f"{day:02d} {month_str} {year % 100:02d}"
 
-    match_slash = re.search(r'(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})', s)
+    match_slash = re.search(r'(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})', s)
     if match_slash:
         day = int(match_slash.group(1))
         month_num = int(match_slash.group(2))
         year = int(match_slash.group(3))
-
         if year < 100:
             year += 2000
+        month_str = BULAN_INDO_REV.get(month_num, "").lower()
+        if month_str:
+            return f"{day:02d} {month_str} {year % 100:02d}"
 
-        month_str = BULAN_INDO_REV.get(month_num, "")
-        year_short = f"{year % 100:02d}"
-        return f"{day:02d} {month_str} {year_short}".lower()
+    match_txt = re.match(r'^(\d{1,2})\s+([a-z]+)\s+(\d{2,4})$', s)
+    if match_txt:
+        day = int(match_txt.group(1))
+        month_key = BULAN_NORM_MAP.get(match_txt.group(2), match_txt.group(2))
+        year = int(match_txt.group(3))
+        if year < 100:
+            year += 2000
+        return f"{day:02d} {month_key} {year % 100:02d}"
 
-    return s.lower()
+    return s
+
+def norm_tgl_rincian(val_tgl):
+    if val_tgl is None or pd.isnull(val_tgl):
+        return ""
+    if isinstance(val_tgl, (datetime, date)):
+        month_str = BULAN_INDO_REV[val_tgl.month].lower()
+        return f"{val_tgl.day:02d} {month_str} {val_tgl.year}"
+
+    teks = re.sub(r'\s+', ' ', str(val_tgl).replace('\xa0', ' ').strip()).lower()
+    if not teks or teks == "none" or teks == "nan":
+        return ""
+
+    match_iso = re.match(r'^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:$|\s|t)', teks)
+    if match_iso:
+        year = int(match_iso.group(1))
+        month_num = int(match_iso.group(2))
+        day = int(match_iso.group(3))
+        month_str = BULAN_INDO_REV.get(month_num, "").lower()
+        if month_str:
+            return f"{day:02d} {month_str} {year}"
+
+    match_dmy = re.match(r'^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})(?:$|\s)', teks)
+    if match_dmy:
+        day = int(match_dmy.group(1))
+        month_num = int(match_dmy.group(2))
+        year = int(match_dmy.group(3))
+        if year < 100:
+            year += 2000
+        month_str = BULAN_INDO_REV.get(month_num, "").lower()
+        if month_str:
+            return f"{day:02d} {month_str} {year}"
+
+    match_txt = re.match(r'^(\d{1,2})\s+([a-z]+)\s+(\d{2,4})$', teks)
+    if match_txt:
+        day = int(match_txt.group(1))
+        month_key = BULAN_NORM_MAP.get(match_txt.group(2), match_txt.group(2))
+        year = int(match_txt.group(3))
+        if year < 100:
+            year += 2000
+        return f"{day:02d} {month_key} {year}"
+
+    return teks
 
 def bersihkan_prefix_lunas(teks_baris):
     return re.sub(r'^LUNAS\s*/\s*', '', str(teks_baris).strip(), flags=re.IGNORECASE).strip()
+
+def cari_indeks_cocok(tgl_nota_note, tgl_jt_note, nominal_note, rows_excel_toko, used_indices, prioritaskan_lunas=False):
+    nota_norm = norm_tgl_rincian(tgl_nota_note)
+    jt_norm = norm_tgl_rincian(tgl_jt_note)
+    kandidat = []
+
+    for idx, r_excel in enumerate(rows_excel_toko):
+        if idx in used_indices:
+            continue
+
+        no_faktur_raw = r_excel.get('No. Faktur', '')
+        if pd.isnull(no_faktur_raw):
+            continue
+        no_faktur = str(no_faktur_raw).strip()
+        if not no_faktur or no_faktur.lower() == 'nan':
+            continue
+
+        status_validasi = str(r_excel.get('Status Validasi', '')).strip().upper()
+        if status_validasi != 'BENAR':
+            continue
+
+        nominal_excel = bersihkan_angka(r_excel.get('Nominal Rincian', 0))
+        nota_excel = norm_tgl_rincian(r_excel.get('Tgl Nota', ''))
+        jt_excel = norm_tgl_rincian(r_excel.get('Tgl Jth Tempo', ''))
+
+        if (
+            abs(nominal_note - nominal_excel) < 0.01
+            and nota_norm
+            and jt_norm
+            and nota_norm == nota_excel
+            and jt_norm == jt_excel
+        ):
+            is_lunas = str(r_excel.get('Cek Pelunasan', '')).strip().lower() == 'lunas'
+            if prioritaskan_lunas and is_lunas:
+                return idx
+            kandidat.append(idx)
+
+    return kandidat[0] if kandidat else None
 
 def ambil_semua_catatan(ws):
     try:
@@ -85,50 +205,55 @@ def proses_pembaharuan_teks_catatan(teks_lama, rows_excel_toko):
     if not teks_lama:
         return teks_lama, False
 
-    baris_list = str(teks_lama).replace('\xa0', ' ').split('\n')
-    baris_baru = []
+    baris_list = str(teks_lama).replace('\r\n', '\n').replace('\r', '\n').replace('\xa0', ' ').split('\n')
+    baris_baru = list(baris_list)
+    used_indices = set()
     ada_perubahan = False
 
-    for baris in baris_list:
+    for i, baris in enumerate(baris_list):
         baris_clean = baris.strip()
-        if not baris_clean:
-            baris_baru.append(baris)
+        if baris_clean and re.match(r'^LUNAS\s*/', baris_clean, flags=re.IGNORECASE):
+            teks_murni = bersihkan_prefix_lunas(baris_clean)
+            matches = PATTERN_RINCIAN.findall(teks_murni)
+            if matches:
+                tgl_nota_note, tgl_jt_note, nominal_str_note = matches[0]
+                idx = cari_indeks_cocok(
+                    tgl_nota_note,
+                    tgl_jt_note,
+                    bersihkan_angka(nominal_str_note),
+                    rows_excel_toko,
+                    used_indices,
+                    prioritaskan_lunas=True
+                )
+                if idx is not None:
+                    used_indices.add(idx)
+            baris_baru[i] = baris_clean
+
+    for i, baris in enumerate(baris_list):
+        baris_clean = baris.strip()
+        if not baris_clean or re.match(r'^LUNAS\s*/', baris_clean, flags=re.IGNORECASE):
             continue
 
-        sudah_lunas = bool(re.match(r'^LUNAS\s*/', baris_clean, flags=re.IGNORECASE))
-
-        if sudah_lunas:
-            baris_baru.append(baris_clean)
-            continue
-
-        teks_murni = bersihkan_prefix_lunas(baris_clean)
-        matches = PATTERN_RINCIAN.findall(teks_murni)
-
-        baris_cocok = None
+        matches = PATTERN_RINCIAN.findall(baris_clean)
         if matches:
             tgl_nota_note, tgl_jt_note, nominal_str_note = matches[0]
-            nominal_note = bersihkan_angka(nominal_str_note)
+            idx = cari_indeks_cocok(
+                tgl_nota_note,
+                tgl_jt_note,
+                bersihkan_angka(nominal_str_note),
+                rows_excel_toko,
+                used_indices,
+                prioritaskan_lunas=False
+            )
+            if idx is not None:
+                used_indices.add(idx)
+                status_pelunasan = str(rows_excel_toko[idx].get('Cek Pelunasan', '')).strip().lower()
+                if status_pelunasan == 'lunas':
+                    baris_baru[i] = f"LUNAS/ {baris_clean}"
+                    ada_perubahan = True
+                    continue
 
-            for r_excel in rows_excel_toko:
-                nominal_excel = bersihkan_angka(r_excel.get('Nominal Rincian', 0))
-                no_faktur_excel = str(r_excel.get('No. Faktur', '')).strip()
-
-                if abs(nominal_note - nominal_excel) < 0.01:
-                    if no_faktur_excel and no_faktur_excel.lower() != 'nan':
-                        baris_cocok = r_excel
-                        break
-
-        if baris_cocok:
-            status_pelunasan = str(baris_cocok.get('Cek Pelunasan', '')).strip().lower()
-
-            if status_pelunasan == 'lunas':
-                teks_final = f"LUNAS/ {teks_murni}"
-                ada_perubahan = True
-                baris_baru.append(teks_final)
-            else:
-                baris_baru.append(baris_clean)
-        else:
-            baris_baru.append(baris_clean)
+        baris_baru[i] = baris_clean
 
     teks_hasil = '\n'.join(baris_baru)
     return teks_hasil, ada_perubahan
@@ -195,22 +320,18 @@ def jalankan_writeback(url_sheet, sheet_name, col_target_name, file_excel_hasil,
         nama_gs = str(row_gs[1]).strip().lower() if len(row_gs) > 1 else ""
         toko_gs = str(row_gs[2]).strip().lower() if len(row_gs) > 2 else ""
 
-        if not tgl_input_gs_raw and not nama_gs and not toko_gs:
+        if not tgl_input_gs_raw or not nama_gs or not toko_gs:
             continue
 
         tgl_input_gs_norm = normalisasi_tgl(tgl_input_gs_raw)
+        if not tgl_input_gs_norm:
+            continue
 
         rows_excel_toko = df_excel[
             (df_excel['nama_norm'] == nama_gs) &
             (df_excel['toko_norm'] == toko_gs) &
-            ((df_excel['tgl_input_norm'] == tgl_input_gs_norm) | (df_excel['tgl_input_norm'] == ""))
+            (df_excel['tgl_input_norm'] == tgl_input_gs_norm)
         ].to_dict('records')
-
-        if not rows_excel_toko:
-            rows_excel_toko = df_excel[
-                (df_excel['nama_norm'] == nama_gs) &
-                (df_excel['toko_norm'] == toko_gs)
-            ].to_dict('records')
 
         if not rows_excel_toko:
             continue
